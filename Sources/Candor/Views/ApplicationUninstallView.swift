@@ -5,7 +5,6 @@ import UniformTypeIdentifiers
 struct ApplicationUninstallView: View {
     @EnvironmentObject private var state: AppState
     @State private var searchText = ""
-    @State private var showingConfirmation = false
     @State private var isDropTarget = false
 
     private var filteredApplications: [InstalledApplication] {
@@ -16,8 +15,9 @@ struct ApplicationUninstallView: View {
         }
     }
 
-    private var selectedItems: [CleanupItem] { state.relatedItems.filter(\.isSelected) }
-    private var selectedBytes: Int64 { selectedItems.reduce(0) { $0 + $1.size } }
+    private var selectedItems: [CleanupItem] {
+        state.relatedItems.filter { state.applicationSelection[$0.url.standardizedFileURL] != nil }
+    }
     private var totalFootprint: Int64 { state.relatedItems.reduce(0) { $0 + $1.size } }
     private var relatedFootprint: Int64 {
         state.relatedItems.filter { $0.category != .application }.reduce(0) { $0 + $1.size }
@@ -59,14 +59,6 @@ struct ApplicationUninstallView: View {
                 }
                 .padding(18)
             }
-        }
-        .alert("确认移到废纸篓？", isPresented: $showingConfirmation) {
-            Button("取消", role: .cancel) {}
-            Button("移动 \(selectedItems.count) 项（\(ByteFormatting.string(selectedBytes))）", role: .destructive) {
-                state.cleanSelected(.application)
-            }
-        } message: {
-            Text("所选项目占用 \(ByteFormatting.string(selectedBytes))，清空废纸篓后才会真正释放。标为“可能含数据”的项目可能包括本地数据库或用户内容。")
         }
     }
 
@@ -184,25 +176,21 @@ struct ApplicationUninstallView: View {
                 }
 
                 HStack {
-                    SelectionSummary(items: state.relatedItems)
+                    SelectionSummary(selected: selectedItems)
                     Spacer()
                     Button("选择推荐项") {
-                        for index in state.relatedItems.indices {
-                            let item = state.relatedItems[index]
-                            state.relatedItems[index].isSelected =
-                                item.risk <= .regenerable
-                                || (item.category == .application && canRemove(item))
+                        for item in state.relatedItems {
+                            let recommended = item.risk <= .regenerable || item.category == .application
+                            state.setApplicationItem(item, selected: recommended && canRemove(item))
                         }
                     }
                     Button("取消选择") {
-                        for index in state.relatedItems.indices {
-                            state.relatedItems[index].isSelected = false
-                        }
+                        for item in selectedItems { state.setApplicationItem(item, selected: false) }
                     }
                     Menu {
                         Button("全选（包含可能含数据）") {
-                            for index in state.relatedItems.indices {
-                                state.relatedItems[index].isSelected = canRemove(state.relatedItems[index])
+                            for item in state.relatedItems {
+                                state.setApplicationItem(item, selected: canRemove(item))
                             }
                         }
                     } label: {
@@ -219,11 +207,15 @@ struct ApplicationUninstallView: View {
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
-                    CleanupItemsPanel(
-                        items: $state.relatedItems,
-                        emptyTitle: "没有发现关联文件",
-                        emptyMessage: "仍可只将应用本体移到废纸篓。"
-                    )
+                    List(state.relatedItems) { item in
+                        CleanupItemRow(
+                            item: item,
+                            selection: Binding(
+                                get: { state.applicationSelection[item.url.standardizedFileURL] != nil },
+                                set: { state.setApplicationItem(item, selected: $0) }
+                            ))
+                    }
+                    .listStyle(.inset)
                 }
 
                 HStack {
@@ -231,17 +223,9 @@ struct ApplicationUninstallView: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                     Spacer()
-                    Button {
-                        showingConfirmation = true
-                    } label: {
-                        if state.isCleaning {
-                            ProgressView().controlSize(.small)
-                        } else {
-                            Label("移到废纸篓（\(ByteFormatting.string(selectedBytes))）", systemImage: "trash")
-                        }
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(selectedItems.isEmpty || state.isCleaning)
+                    CleanupReviewButton(title: "复核卸载项目", items: { selectedItems })
+                        .buttonStyle(.borderedProminent)
+                        .disabled(selectedItems.isEmpty || state.isCleaning)
                 }
             }
             .padding(26)

@@ -129,13 +129,13 @@ enum CleanupLevel: Int, CaseIterable, Comparable, Identifiable, Sendable, Codabl
     var detail: String {
         switch self {
         case .light: "只选旧日志和临时状态"
-        case .recommended: "增加长期未使用的应用缓存，首次启动可能稍慢"
+        case .recommended: "增加长期未修改的应用缓存，首次启动可能稍慢"
         case .deep: "增加大型可重建缓存和可重新获取资源"
         }
     }
 }
 
-enum CleanupRiskLevel: Int, Comparable, Sendable, Codable {
+enum CleanupRiskLevel: Int, CaseIterable, Comparable, Sendable, Codable {
     case disposable = 0
     case regenerable = 1
     case reacquirable = 2
@@ -184,7 +184,6 @@ struct CleanupItem: Identifiable, Hashable, Sendable {
     var recommendedLevel: CleanupLevel?
     let explanation: String
     let impact: String
-    var isSelected: Bool
 
     func isIncluded(in level: CleanupLevel) -> Bool {
         guard risk < .sensitive, let recommendedLevel else { return false }
@@ -400,8 +399,7 @@ struct StorageItem: Identifiable, Hashable, Sendable, Codable {
             risk: risk,
             recommendedLevel: nil,
             explanation: explanation,
-            impact: risk.defaultImpact,
-            isSelected: true
+            impact: risk.defaultImpact
         )
     }
 }
@@ -462,9 +460,11 @@ struct DeletionFailure: Identifiable, Sendable {
 }
 
 struct DeletionReport: Sendable {
-    let movedCount: Int
+    let movedURLs: [URL]
     let movedBytes: Int64
     let failures: [DeletionFailure]
+
+    var movedCount: Int { movedURLs.count }
 }
 
 enum ByteFormatting {

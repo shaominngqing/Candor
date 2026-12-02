@@ -212,8 +212,7 @@ enum FileScanner {
                 explanation: applicationCanBeRemoved
                     ? "应用程序本体。若开发者提供专用卸载器，应优先使用它。"
                     : "此应用不在 Candor 允许清理的位置，只分析关联文件，不会删除应用本体。",
-                impact: "应用将从 Mac 移除，需要重新安装才能再次使用。",
-                isSelected: applicationCanBeRemoved
+                impact: "应用将从 Mac 移除，需要重新安装才能再次使用。"
             )
         ]
 
@@ -251,7 +250,6 @@ enum FileScanner {
                     size: item.size
                 )
                 item.recommendedLevel = shouldRecommend ? .recommended : nil
-                item.isSelected = shouldRecommend
                 return item
             }
             .sorted { $0.size > $1.size }
@@ -356,8 +354,7 @@ enum FileScanner {
             risk: location.risk,
             recommendedLevel: location.recommendedLevel,
             explanation: location.explanation,
-            impact: location.impact,
-            isSelected: location.recommendedLevel.map { $0 <= .recommended } ?? false
+            impact: location.impact
         )
     }
 
@@ -434,7 +431,7 @@ enum FileScanner {
             relativePath: "Downloads",
             category: .personalFile,
             risk: .reacquirable,
-            explanation: "下载超过 90 天的安装文件。确认对应应用已经安装且不再需要离线安装后再处理。",
+            explanation: "超过 90 天未修改的安装文件。确认对应应用已经安装且不再需要离线安装后再处理。",
             impact: "需要再次下载安装文件才能离线重装。",
             recommendedLevel: .deep
         )
@@ -460,9 +457,8 @@ enum FileScanner {
         return immediateChildren(of: root)
             .filter { $0.lastPathComponent.hasPrefix("openai-bundled.staging-") }
             .compactMap { url in
-                var item = cleanupItem(url: url, location: location, sizeHints: sizeHints)
+                let item = cleanupItem(url: url, location: location, sizeHints: sizeHints)
                 guard (item.modifiedAt ?? Date()) < cutoff else { return nil }
-                item.isSelected = false
                 return item
             }
     }

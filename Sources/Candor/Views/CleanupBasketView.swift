@@ -1,41 +1,73 @@
 import AppKit
 import SwiftUI
 
-struct CleanupBasketView: View {
-    @EnvironmentObject private var state: AppState
-    @Environment(\.dismiss) private var dismiss
-    @State private var showingConfirmation = false
+struct CleanupReviewButton: View {
+    let title: String
+    var symbol = "checklist"
+    var isBasket = false
+    let items: () -> [CleanupItem]
+
+    private struct Review: Identifiable {
+        let id = UUID()
+        let items: [CleanupItem]
+    }
+
+    @State private var review: Review?
 
     var body: some View {
-        let stagedItems = state.stagedCleanupItems
-        let stagedBytes = stagedItems.reduce(0) { $0 + $1.size }
-        let higherImpactCount = stagedItems.filter { $0.risk >= .reacquirable }.count
+        Button {
+            review = Review(items: AppState.compactCleanupItems(items()))
+        } label: {
+            Label(title, systemImage: symbol)
+        }
+        .sheet(item: $review) { snapshot in
+            CleanupBasketView(title: title, items: snapshot.items, isBasket: isBasket)
+        }
+    }
+}
+
+struct CleanupBasketView: View {
+    let title: String
+    let items: [CleanupItem]
+    let isBasket: Bool
+    @EnvironmentObject private var state: AppState
+    @Environment(\.dismiss) private var dismiss
+    @State private var skipped: Set<URL> = []
+
+    var body: some View {
+        let selected = items.filter { !skipped.contains($0.id) }
+        let stagedBytes = selected.reduce(0) { $0 + $1.size }
+        let higherImpactCount = selected.filter { $0.risk >= .reacquirable }.count
         VStack(alignment: .leading, spacing: 18) {
             HStack(alignment: .top) {
                 VStack(alignment: .leading, spacing: 5) {
-                    Text("待清理篮")
+                    Text(title)
                         .font(.title2.bold())
-                    Text("项目仍在原位置，最后确认后才会统一移到废纸篓。")
+                    Text("核对路径和影响。取消勾选可跳过本次移动，项目会保留在清理篮中。")
                         .font(.callout)
                         .foregroundStyle(.secondary)
                 }
                 Spacer()
-                Button("完成") { dismiss() }
+                Button("返回") { dismiss() }
                     .keyboardShortcut(.cancelAction)
             }
 
             HStack {
                 Label(
-                    "已暂存 \(stagedItems.count) 项 · \(ByteFormatting.string(stagedBytes))",
+                    "本次已选 \(selected.count) 项 · 估算占用 \(ByteFormatting.string(stagedBytes))",
                     systemImage: "basket.fill"
                 )
                 .font(.headline)
                 Spacer()
-                Button("取消所有选择") { state.clearStagedSelection() }
-                    .disabled(stagedItems.isEmpty)
+                if isBasket && !items.isEmpty {
+                    Button("清空选择") {
+                        state.clearStagedSelection()
+                        dismiss()
+                    }
+                }
             }
 
-            if stagedItems.isEmpty {
+            if items.isEmpty {
                 EmptyStateView(
                     title: "待清理篮是空的",
                     message: "在应用卸载、清理建议或大文件与目录中勾选内容，它们会统一出现在这里。",
@@ -45,8 +77,18 @@ struct CleanupBasketView: View {
             } else {
                 ScrollView {
                     LazyVStack(spacing: 0) {
-                        ForEach(stagedItems) { item in
+                        ForEach(items) { item in
                             HStack(spacing: 12) {
+                                Toggle(
+                                    "本次移动\(item.displayName)",
+                                    isOn: Binding(
+                                        get: { !skipped.contains(item.id) },
+                                        set: { include in
+                                            if include { skipped.remove(item.id) } else { skipped.insert(item.id) }
+                                        }
+                                    )
+                                )
+                                .labelsHidden()
                                 Image(systemName: item.category.systemImage)
                                     .foregroundStyle(item.risk <= .regenerable ? Color.teal : Color.orange)
                                     .frame(width: 24)
@@ -55,13 +97,14 @@ struct CleanupBasketView: View {
                                         .font(.callout.weight(.medium))
                                         .lineLimit(1)
                                     Text(item.url.path)
+                                        .help(item.url.path)
                                         .font(.caption2.monospaced())
                                         .foregroundStyle(.tertiary)
                                         .lineLimit(1)
                                     Text(item.impact)
+                                        .fixedSize(horizontal: false, vertical: true)
                                         .font(.caption)
                                         .foregroundStyle(.secondary)
-                                        .lineLimit(1)
                                 }
                                 Spacer()
                                 Text(ByteFormatting.string(item.size))
@@ -101,34 +144,23 @@ struct CleanupBasketView: View {
                         .font(.caption)
                         .foregroundStyle(.orange)
                 } else {
-                    Label("受保护路径会在执行前再次拦截", systemImage: "lock.shield")
+                    Label("移到废纸篓后仍占用磁盘空间", systemImage: "lock.shield")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
                 Spacer()
                 Button {
-                    showingConfirmation = true
+                    state.moveReviewedItems(selected)
+                    dismiss()
                 } label: {
                     Label("移到废纸篓（\(ByteFormatting.string(stagedBytes))）", systemImage: "trash")
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(.red)
-                .disabled(stagedItems.isEmpty || state.isCleaning)
+                .disabled(selected.isEmpty || state.isCleaning)
             }
         }
         .padding(24)
         .frame(minWidth: 720, minHeight: 520)
-        .alert("确认清理待清理篮？", isPresented: $showingConfirmation) {
-            Button("取消", role: .cancel) {}
-            Button(
-                "移动 \(stagedItems.count) 项（\(ByteFormatting.string(stagedBytes))）",
-                role: .destructive
-            ) {
-                state.cleanStagedItems()
-                dismiss()
-            }
-        } message: {
-            Text("这些项目占用 \(ByteFormatting.string(stagedBytes))，会统一移到废纸篓；清空废纸篓后空间才会真正释放。")
-        }
     }
 }

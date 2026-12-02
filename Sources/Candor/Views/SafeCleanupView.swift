@@ -1,417 +1,219 @@
 import SwiftUI
 
 struct SafeCleanupView: View {
-    @EnvironmentObject private var state: AppState
-    @State private var showingConfirmation = false
-    @State private var selectedCategory: CleanupCategory?
-    @State private var selectedRisk: CleanupRiskLevel?
-    @State private var showsExcluded = false
-
-    private let riskOrder: [CleanupRiskLevel] = [
-        .disposable, .regenerable, .reacquirable, .sensitive,
-    ]
-
-    private var selectedItems: [CleanupItem] { state.selectedSafeCleanupItems }
-    private var selectedBytes: Int64 { selectedItems.reduce(0) { $0 + $1.size } }
-    private var selectedHigherImpactCount: Int {
-        selectedItems.filter { $0.risk >= .reacquirable }.count
+    private enum Scope: String, CaseIterable {
+        case suggested = "建议处理"
+        case review = "需核对"
+        case excluded = "已排除"
     }
-    private var isCleanupDataReady: Bool { state.cleanupDataState.isReady }
+
+    // Keep rules with different consequences separate, even under the same directory.
+    private struct Rule: Hashable {
+        let root: URL
+        let category: CleanupCategory
+        let risk: CleanupRiskLevel
+        let impact: String
+
+        var title: String {
+            switch (root.lastPathComponent, category) {
+            case ("Logs", .log): "清理旧诊断日志"
+            case ("Caches", .cache): "清理应用缓存"
+            case ("DerivedData", .cache): "清理 Xcode 构建缓存"
+            case ("caches", .cache) where root.deletingLastPathComponent().lastPathComponent == ".gradle":
+                "清理 Gradle 构建缓存"
+            case ("Downloads", .personalFile): "检查下载的安装文件"
+            default: "\(root.lastPathComponent) · \(category.rawValue)"
+            }
+        }
+
+        init(_ item: CleanupItem) {
+            root = item.url.deletingLastPathComponent()
+            category = item.category
+            risk = item.risk
+            impact = item.impact
+        }
+    }
+
+    @EnvironmentObject private var state: AppState
+    @State private var scope = Scope.suggested
+    @State private var category: CleanupCategory?
+    @State private var risk: CleanupRiskLevel?
+    @State private var expanded: Set<Rule> = []
+
+    private var visibleItems: [CleanupItem] {
+        state.safeCleanupItems.filter { item in
+            if let category, category != item.category { return false }
+            if let risk, risk != item.risk { return false }
+            if state.isCleanupItemExcluded(item) { return scope == .excluded }
+            return scope == (item.isIncluded(in: .recommended) ? .suggested : .review)
+        }
+    }
 
     var body: some View {
+        let groups = Dictionary(grouping: visibleItems, by: Rule.init)
+            .map { (rule: $0.key, items: $0.value, bytes: $0.value.reduce(0) { $0 + $1.size }) }
+            .sorted {
+                if $0.rule.risk != $1.rule.risk { return $0.rule.risk < $1.rule.risk }
+                if $0.bytes != $1.bytes { return $0.bytes > $1.bytes }
+                return $0.items[0].url.path < $1.items[0].url.path
+            }
         VStack(alignment: .leading, spacing: 16) {
-            PageHeader(
-                title: "清理建议",
-                subtitle: "先说明能释放什么、清理后会发生什么，再由你确认。"
-            )
-
-            levelPanel
-            listToolbar
-
-            if state.safeCleanupItems.isEmpty {
-                emptyState
-            } else if visibleItemCount == 0 {
-                EmptyStateView(
-                    title: "没有符合筛选条件的项目",
-                    message: "更改筛选条件，或在筛选菜单中显示已排除项目。",
-                    systemImage: "line.3.horizontal.decrease.circle"
-                )
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else {
-                cleanupList
+            PageHeader(title: "清理建议", subtitle: "按来源查看清理影响，展开一组可核对每个文件。")
+            HStack {
+                Picker("建议范围", selection: $scope) {
+                    ForEach(Scope.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                }
+                .pickerStyle(.segmented)
+                .frame(maxWidth: 320)
+                Spacer()
+                filterMenu
+                Button {
+                    state.loadSafeCleanupIfNeeded(force: true)
+                } label: {
+                    Label("重新检查", systemImage: "arrow.clockwise")
+                }
+                .disabled(state.isScanning || state.isScanningSafeCleanup)
             }
 
-            bottomBar
+            if state.isScanning || state.isScanningSafeCleanup {
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    Text(state.isScanning ? state.scanPhase : "正在核对清理建议…")
+                        .font(.callout).foregroundStyle(.secondary)
+                }
+            }
+
+            if groups.isEmpty {
+                VStack {
+                    Spacer()
+                    EmptyStateView(title: emptyTitle, message: emptyMessage, systemImage: "tray")
+                    if category != nil || risk != nil {
+                        Button("清除筛选") {
+                            category = nil
+                            risk = nil
+                        }
+                    } else if scope == .excluded && !state.excludedCleanupPaths.isEmpty {
+                        Button("取消全部排除") { state.resetCleanupExclusions() }
+                    } else if state.cleanupDataState.isReady && scope != .excluded {
+                        Button("查看大文件与目录") { state.selectedSection = .largeItems }
+                    }
+                    Spacer()
+                }
+                .frame(maxWidth: .infinity)
+            } else {
+                List(groups, id: \.rule) { group in
+                    DisclosureGroup(
+                        isExpanded: Binding(
+                            get: { expanded.contains(group.rule) },
+                            set: { open in
+                                if open { expanded.insert(group.rule) } else { expanded.remove(group.rule) }
+                            }
+                        )
+                    ) {
+                        ForEach(group.items) { item in
+                            CleanupItemRow(
+                                item: item,
+                                selection: Binding(
+                                    get: { state.isSafeCleanupItemSelected(item) },
+                                    set: { state.setSafeCleanupItems([item], selected: $0) }
+                                ),
+                                isExcluded: scope == .excluded,
+                                onToggleExclusion: { state.toggleCleanupExclusion(item) }
+                            )
+                        }
+                    } label: {
+                        let selectedCount = group.items.filter(state.isSafeCleanupItemSelected).count
+                        HStack(spacing: 12) {
+                            Image(systemName: group.rule.category.systemImage)
+                                .foregroundStyle(.secondary)
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(group.rule.title)
+                                    .font(.headline)
+                                Text(group.rule.impact).font(.callout).foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            VStack(alignment: .trailing, spacing: 4) {
+                                Text(ByteFormatting.string(group.bytes)).monospacedDigit()
+                                Text(
+                                    selectedCount == 0
+                                        ? "\(group.items.count) 项" : "已选 \(selectedCount)/\(group.items.count) 项"
+                                )
+                                .font(.caption).foregroundStyle(.secondary)
+                            }
+                            if scope == .suggested {
+                                Button(selectedCount == group.items.count ? "取消整组" : "选择整组") {
+                                    state.setSafeCleanupItems(group.items, selected: selectedCount != group.items.count)
+                                }
+                                .buttonStyle(.borderless)
+                            }
+                        }
+                        .padding(.vertical, 8)
+                    }
+                }
+                .listStyle(.inset)
+            }
+
+            Divider()
+            HStack {
+                SelectionSummary(selected: state.selectedSafeCleanupItems)
+                Spacer()
+                Menu("批量选择") {
+                    Text("替换整个建议页的选择")
+                    ForEach(CleanupLevel.allCases) { level in
+                        Button("\(level.title)（\(ByteFormatting.string(state.cleanupBytes(for: level)))）") {
+                            state.applyCleanupLevel(level)
+                        }
+                    }
+                    Divider()
+                    Button("取消全部建议选择") { state.clearSafeCleanupSelection() }
+                }
+                .fixedSize()
+                .disabled(!state.cleanupDataState.isReady)
+                .help("按规则替换整个建议页的选择，包含其他标签页")
+                CleanupReviewButton(title: "复核所选建议", items: { state.selectedSafeCleanupItems })
+                    .buttonStyle(.borderedProminent)
+                    .disabled(state.selectedSafeCleanupItems.isEmpty || state.isCleaning)
+            }
         }
         .padding(28)
         .task(id: state.isScanning) {
             if !state.isScanning { state.loadSafeCleanupIfNeeded() }
         }
-        .alert(confirmationTitle, isPresented: $showingConfirmation) {
-            Button("取消", role: .cancel) {}
-            Button(
-                "移到废纸篓（\(ByteFormatting.string(selectedBytes))）",
-                role: .destructive
-            ) {
-                state.cleanSelected(.safeCleanup)
+    }
+
+    private var filterMenu: some View {
+        Menu {
+            Picker("类型", selection: $category) {
+                Text("全部类型").tag(Optional<CleanupCategory>.none)
+                ForEach(CleanupCategory.allCases, id: \.self) { Text($0.rawValue).tag(Optional($0)) }
             }
-        } message: {
-            Text(confirmationMessage)
-        }
-    }
-
-    private var levelPanel: some View {
-        GroupBox {
-            VStack(alignment: .leading, spacing: 12) {
-                HStack(spacing: 14) {
-                    Picker("清理力度", selection: levelSelection) {
-                        ForEach(CleanupLevel.allCases) { level in
-                            Text(level.title).tag(Optional(level))
-                        }
-                        if state.cleanupLevel == nil {
-                            Text("自定义").tag(Optional<CleanupLevel>.none)
-                        }
-                    }
-                    .pickerStyle(.segmented)
-                    .frame(width: state.cleanupLevel == nil ? 390 : 330)
-                    .disabled(!isCleanupDataReady)
-
-                    Text(
-                        isCleanupDataReady
-                            ? (state.cleanupLevel?.detail ?? "已手动调整选择")
-                            : cleanupAnalysisMessage
-                    )
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-                    Spacer()
-                }
-
-                Divider()
-
-                HStack(alignment: .firstTextBaseline, spacing: 18) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("清空废纸篓后可释放")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                        Text(isCleanupDataReady ? ByteFormatting.string(selectedBytes) : "—")
-                            .font(.title2.monospacedDigit().weight(.semibold))
-                    }
-
-                    Divider().frame(height: 34)
-
-                    summaryValue(title: "可直接清理", risk: .disposable)
-                    summaryValue(title: "可再生成", risk: .regenerable)
-                    summaryValue(title: "可重新获取", risk: .reacquirable)
-                    Spacer()
-                    Text(isCleanupDataReady ? "已选 \(selectedItems.count) 项" : "正在分析")
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-                }
-
-                Divider()
-
-                selectionImpactRow
+            Picker("影响", selection: $risk) {
+                Text("全部等级").tag(Optional<CleanupRiskLevel>.none)
+                ForEach(CleanupRiskLevel.allCases, id: \.self) { Text($0.title).tag(Optional($0)) }
             }
-            .padding(.top, 4)
-        }
-    }
-
-    private var listToolbar: some View {
-        HStack(spacing: 8) {
-            Text("项目")
-                .font(.headline)
-            Text("按大小排列")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-
-            Spacer()
-
-            Menu {
-                Button("全部类型") { selectedCategory = nil }
-                Section("类型") {
-                    ForEach(availableCategories, id: \.rawValue) { category in
-                        Button(category.rawValue) { selectedCategory = category }
-                    }
-                }
-                Section("等级") {
-                    Button("全部等级") { selectedRisk = nil }
-                    ForEach(riskOrder, id: \.rawValue) { risk in
-                        Button(risk.title) { selectedRisk = risk }
-                    }
-                }
-                Divider()
-                Toggle("显示已排除项目", isOn: $showsExcluded)
-                if !state.excludedCleanupPaths.isEmpty {
-                    Button("取消全部排除") { state.resetCleanupExclusions() }
-                }
-            } label: {
-                Label(filterTitle, systemImage: "line.3.horizontal.decrease.circle")
+            if scope == .excluded && !state.excludedCleanupPaths.isEmpty {
+                Button("取消全部排除") { state.resetCleanupExclusions() }
             }
-            .disabled(!isCleanupDataReady)
+        } label: {
+            Label(category?.rawValue ?? risk?.title ?? "筛选", systemImage: "line.3.horizontal.decrease.circle")
+        }
+        .fixedSize()
+    }
 
-            Button("取消选择") {
-                state.clearSafeCleanupSelection()
-            }
-            .disabled(!isCleanupDataReady || selectedItems.isEmpty || state.isScanningSafeCleanup)
-
-            Button {
-                state.loadSafeCleanupIfNeeded(force: true)
-            } label: {
-                if state.isScanningSafeCleanup {
-                    ProgressView().controlSize(.small)
-                } else {
-                    Label("重新检查", systemImage: "arrow.clockwise")
-                }
-            }
-            .disabled(state.isScanning || state.isScanningSafeCleanup)
+    private var emptyTitle: String {
+        if !state.cleanupDataState.isReady { return "等待扫描结果" }
+        if category != nil || risk != nil { return "没有符合筛选条件的项目" }
+        switch scope {
+        case .suggested: return "当前没有符合建议规则的项目"
+        case .review: return "没有需要额外核对的项目"
+        case .excluded: return "本次扫描没有已排除的项目"
         }
     }
 
-    private var cleanupList: some View {
-        List {
-            ForEach(visibleItems) { item in
-                CleanupItemRow(
-                    item: binding(for: item),
-                    isExcluded: state.isCleanupItemExcluded(item),
-                    onToggleExclusion: {
-                        state.toggleCleanupExclusion(item)
-                    }
-                )
-            }
-        }
-        .listStyle(.inset)
-    }
-
-    private var emptyState: some View {
-        Group {
-            if isCleanupDataReady {
-                EmptyStateView(
-                    title: "没有清理建议",
-                    message: "扫描已完成，当前没有符合清理规则的项目。",
-                    systemImage: "checkmark.circle"
-                )
-            } else {
-                AnalysisPendingView(
-                    title: cleanupAnalysisTitle,
-                    message: cleanupAnalysisMessage
-                )
-            }
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-    }
-
-    private var bottomBar: some View {
-        HStack {
-            if isCleanupDataReady {
-                Label(selectionStatus.title, systemImage: selectionStatus.symbol)
-                    .foregroundStyle(selectionStatus.color)
-            } else {
-                HStack(spacing: 8) {
-                    ProgressView().controlSize(.small)
-                    Text(cleanupAnalysisTitle)
-                        .foregroundStyle(.secondary)
-                }
-            }
-            Spacer()
-            Button {
-                showingConfirmation = true
-            } label: {
-                if state.isCleaning {
-                    ProgressView().controlSize(.small)
-                } else if !isCleanupDataReady {
-                    Text("分析完成后可清理")
-                } else {
-                    Label("检查并清理（\(ByteFormatting.string(selectedBytes))）", systemImage: "checkmark.shield")
-                }
-            }
-            .buttonStyle(.borderedProminent)
-            .disabled(!isCleanupDataReady || selectedItems.isEmpty || state.isCleaning)
-        }
-        .font(.callout)
-    }
-
-    private var levelSelection: Binding<CleanupLevel?> {
-        Binding(
-            get: { state.cleanupLevel },
-            set: { level in
-                if let level { state.applyCleanupLevel(level) }
-            }
-        )
-    }
-
-    private var availableCategories: [CleanupCategory] {
-        Array(Set(state.safeCleanupItems.map(\.category))).sorted {
-            $0.rawValue.localizedStandardCompare($1.rawValue) == .orderedAscending
-        }
-    }
-
-    private var filterTitle: String {
-        if let selectedCategory { return selectedCategory.rawValue }
-        if let selectedRisk { return selectedRisk.title }
-        return showsExcluded ? "包含已排除" : "筛选"
-    }
-
-    private var visibleItemCount: Int {
-        visibleItems.count
-    }
-
-    private var visibleItems: [CleanupItem] {
-        state.safeCleanupItems.filter { item in
-            if let selectedCategory, item.category != selectedCategory { return false }
-            if let selectedRisk, item.risk != selectedRisk { return false }
-            if !showsExcluded && state.isCleanupItemExcluded(item) { return false }
-            return true
-        }
-    }
-
-    private func selectedSize(for risk: CleanupRiskLevel) -> Int64 {
-        selectedItems.filter { $0.risk == risk }.reduce(0) { $0 + $1.size }
-    }
-
-    private func summaryValue(title: String, risk: CleanupRiskLevel) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(title).font(.caption).foregroundStyle(.secondary)
-            Text(isCleanupDataReady ? ByteFormatting.string(selectedSize(for: risk)) : "—")
-                .font(.callout.monospacedDigit().weight(.medium))
-        }
-    }
-
-    private func binding(for item: CleanupItem) -> Binding<CleanupItem> {
-        Binding(
-            get: {
-                var value = item
-                value.isSelected = state.isSafeCleanupItemSelected(item)
-                return value
-            },
-            set: { value in
-                state.setSafeCleanupItem(item, selected: value.isSelected)
-            }
-        )
-    }
-
-    private var selectionStatus: (title: String, detail: String, symbol: String, color: Color) {
-        guard !selectedItems.isEmpty else {
-            return (
-                "当前范围没有可自动清理的内容",
-                "0 KB 表示没有项目满足这一范围的安全规则，不是扫描失败。可以切换范围查看其他可处理内容。",
-                "checkmark.circle",
-                .secondary
-            )
-        }
-        if selectedItems.contains(where: { $0.risk == .sensitive }) {
-            return (
-                "包含需要人工判断的内容",
-                "所选项目中可能包含设置或数据，请逐项确认后再继续。",
-                "exclamationmark.triangle.fill",
-                .red
-            )
-        }
-        if selectedHigherImpactCount > 0 {
-            return (
-                "包含可重新获取的内容",
-                "不会触碰系统文件，但部分资源之后需要重新下载、安装或创建。",
-                "arrow.down.circle.fill",
-                .orange
-            )
-        }
-        if selectedItems.contains(where: { $0.risk == .regenerable }) {
-            return (
-                "所选内容均可重新生成",
-                "“更多空间”表示扩大到大型可重建缓存，不代表更危险。不会删除个人文件或应用设置；相关应用下次启动、搜索或构建可能稍慢。",
-                "arrow.clockwise.circle.fill",
-                .teal
-            )
-        }
-        return (
-            "所选为低影响临时内容",
-            "不会删除个人文件和应用设置，应用需要时会重新生成这些内容。",
-            "checkmark.circle.fill",
-            .green
-        )
-    }
-
-    private var largestSelectedSummary: String? {
-        guard !selectedItems.isEmpty else { return nil }
-        return
-            selectedItems
-            .prefix(3)
-            .map { "\($0.displayName) \(ByteFormatting.string($0.size))" }
-            .joined(separator: "、")
-    }
-
-    private var selectionImpactRow: some View {
-        Group {
-            if isCleanupDataReady {
-                HStack(alignment: .top, spacing: 10) {
-                    Image(systemName: selectionStatus.symbol)
-                        .foregroundStyle(selectionStatus.color)
-                        .frame(width: 18)
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(selectionStatus.title)
-                            .font(.callout.weight(.medium))
-                        Text(selectionStatus.detail)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                        if let largestSelectedSummary {
-                            Text("最大项目：\(largestSelectedSummary)")
-                                .font(.caption)
-                                .foregroundStyle(.tertiary)
-                                .lineLimit(1)
-                        }
-                    }
-                    Spacer()
-                }
-            } else {
-                HStack(spacing: 10) {
-                    ProgressView().controlSize(.small)
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(cleanupAnalysisTitle)
-                            .font(.callout.weight(.medium))
-                        Text(cleanupAnalysisMessage)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                    Spacer()
-                }
-            }
-        }
-    }
-
-    private var cleanupAnalysisTitle: String {
-        if state.isScanning { return "正在分析磁盘" }
-        if state.isScanningSafeCleanup { return "正在生成清理建议" }
-        return "等待开始分析"
-    }
-
-    private var cleanupAnalysisMessage: String {
-        if state.isScanning {
-            return "空间分析完成后，将自动核对缓存、日志、安装文件和应用残留。"
-        }
-        if state.isScanningSafeCleanup {
-            return "正在按影响等级计算可清理容量。"
-        }
-        return "开始磁盘分析后，这里会显示可清理容量和影响等级。"
-    }
-
-    private var confirmationTitle: String {
-        if selectedItems.contains(where: { $0.risk == .sensitive }) {
-            return "所选内容可能包含数据"
-        }
-        if selectedHigherImpactCount > 0 {
-            return "确认处理可重新获取的内容？"
-        }
-        return "确认清理这些可恢复内容？"
-    }
-
-    private var confirmationMessage: String {
-        var parts = [
-            "共 \(selectedItems.count) 项，\(ByteFormatting.string(selectedBytes))。",
-            selectionStatus.detail,
-        ]
-        if let largestSelectedSummary {
-            parts.append("最大项目：\(largestSelectedSummary)。")
-        }
-        parts.append("所有项目会先移到废纸篓，清空前可以恢复；清空后才会真正释放空间。")
-        return parts.joined(separator: "\n\n")
+    private var emptyMessage: String {
+        if !state.cleanupDataState.isReady { return "完成磁盘分析后会自动检查缓存和日志。" }
+        if category != nil || risk != nil { return "可以清除筛选查看此页的全部项目。" }
+        if scope == .excluded { return "在项目菜单中选择“始终排除此项目”，即可从清理建议中排除该路径。" }
+        return "你也可以在大文件与目录中查看其他空间占用。"
     }
 }

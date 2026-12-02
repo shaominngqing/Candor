@@ -3,10 +3,8 @@ import SwiftUI
 
 struct MainView: View {
     @EnvironmentObject private var state: AppState
-    @State private var showingCleanupBasket = false
 
     var body: some View {
-        let stagedCount = state.stagedSelectionCount
         NavigationSplitView {
             sidebar
                 .navigationSplitViewColumnWidth(min: 210, ideal: 230, max: 260)
@@ -17,16 +15,13 @@ struct MainView: View {
         }
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {
-                Button {
-                    showingCleanupBasket = true
-                } label: {
-                    Label(
-                        stagedCount == 0
-                            ? "待清理篮"
-                            : "待清理 \(stagedCount) 项",
-                        systemImage: stagedCount == 0 ? "basket" : "basket.fill"
-                    )
-                }
+                CleanupReviewButton(
+                    title: "待清理篮",
+                    symbol: state.hasStagedItems ? "basket.fill" : "basket",
+                    isBasket: true,
+                    items: { state.allSelectedItems }
+                )
+                .disabled(state.isCleaning)
                 .help("统一核对已勾选项目")
 
                 if state.isScanning {
@@ -50,10 +45,6 @@ struct MainView: View {
                     .help("快速更新只检查变化；深度校准会重新遍历全部来源")
                 }
             }
-        }
-        .sheet(isPresented: $showingCleanupBasket) {
-            CleanupBasketView()
-                .environmentObject(state)
         }
         .alert(item: $state.feedback) { feedback in
             Alert(

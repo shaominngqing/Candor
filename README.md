@@ -11,7 +11,7 @@
 <p align="center">
   <img alt="macOS 13+" src="https://img.shields.io/badge/macOS-13%2B-111111?style=flat-square&logo=apple">
   <img alt="Swift 5.10" src="https://img.shields.io/badge/Swift-5.10-F05138?style=flat-square&logo=swift&logoColor=white">
-  <img alt="Version 0.14.0" src="https://img.shields.io/badge/version-0.14.0-007AFF?style=flat-square">
+  <img alt="Version 0.15.0" src="https://img.shields.io/badge/version-0.15.0-007AFF?style=flat-square">
   <img alt="Local only" src="https://img.shields.io/badge/analysis-local%20only-34C759?style=flat-square">
   <a href="https://github.com/shaominngqing/Candor/actions/workflows/build-release.yml"><img alt="Build" src="https://github.com/shaominngqing/Candor/actions/workflows/build-release.yml/badge.svg"></a>
 </p>
@@ -51,23 +51,22 @@ Candor 用一份可核对的空间账本解决这个问题：
 
 ![Candor 大文件与目录](Docs/images/candor-large-items.png)
 
-### 分级清理建议
+### 从清理建议到复核
 
-Candor 不用一个含糊的“深度清理”按钮制造压力，而是把范围和影响拆开说明：
+首次打开建议页时，Candor 只勾选符合低影响规则的项目。展开来源组可以看每个项目的路径、占用和清理影响。
 
-| 清理范围 | 默认包含 |
+| 入口 | 用途 |
 | --- | --- |
-| **低影响** | 旧日志、临时状态等低影响内容。 |
-| **标准** | 增加长期未使用的应用缓存，应用首次启动可能稍慢。 |
-| **更多空间** | 增加大型可重建缓存和可重新获取的资源。 |
+| **建议处理** | 查看旧日志和符合标准规则的缓存。组内可以逐项勾选。 |
+| **需核对** | 检查构建缓存、旧安装文件和其他需要自行判断的项目。 |
+| **已排除** | 查看本次扫描中已从建议排除的路径，也可以取消排除。 |
+| **批量选择** | 用低影响、标准或更多空间规则替换建议页的选择。重新扫描会保留仍然匹配的手动选择。 |
 
-可能包含个人数据、设置或数据库的项目永远不会自动选择。用户可以继续按类型和影响筛选、逐项调整，或永久排除不希望再次推荐的路径。
-
-![Candor 清理建议](Docs/images/candor-cleanup.png)
+单页的复核按钮只列出该页所选项目。窗口工具栏的**待清理篮**可合并核对清理建议、大文件和多个应用的选择。父目录和子项同时选中时只列父目录一次。复核时可跳过个别项目，点“移到废纸篓”才会移动，其余选择留待下次处理。
 
 ### 完整应用卸载
 
-应用列表按本体大小排序。选择或拖入一个 `.app` 后，Candor 会列出应用本体以及能确认来源的缓存、偏好设置、支持文件和其他关联资源，并合并展示完整占用。
+应用列表按本体大小排序。选择或拖入一个 `.app` 后，Candor 会列出应用本体以及能确认来源的缓存、偏好设置、支持文件和其他关联资源，并合并展示完整占用。浏览应用时默认不勾选本体和关联文件。可逐项勾选或点击“选择推荐项”，切换应用后已选项目仍在清理篮中。
 
 ![Candor 应用卸载](Docs/images/candor-uninstaller.png)
 
@@ -139,7 +138,7 @@ open "dist/Candor.app"
 为 GitHub Release 生成当前架构的签名更新源：
 
 ```bash
-./Scripts/generate-appcast.sh "$(uname -m)" "v0.14.0"
+./Scripts/generate-appcast.sh "$(uname -m)" "v0.15.0"
 ```
 
 更新私钥保存在 macOS 钥匙串和 GitHub Actions Secret 中，不应提交到仓库。
@@ -168,7 +167,7 @@ Docs/images/        README 使用的产品截图
 
 ## 当前状态
 
-Candor 目前处于 **0.14.0 公开测试阶段**。核心扫描、空间对账、分级建议、应用关联分析、废纸篓删除和应用内更新流程已经可用，但仍应在重要数据已有备份的环境中测试。
+Candor 目前处于 **0.15.0 公开测试阶段**。核心扫描、空间对账、分级建议、应用关联分析、废纸篓删除和应用内更新流程已经可用，但仍应在重要数据已有备份的环境中测试。
 
 已知边界：
 

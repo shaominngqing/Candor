@@ -110,14 +110,70 @@ final class DiskLedgerTests: XCTestCase {
         let state = AppState(loadPersistedState: false)
         let lowImpact = cleanupItem(risk: .disposable, level: .light)
         let rebuildable = cleanupItem(risk: .regenerable, level: .deep)
-        state.safeCleanupItems = [lowImpact, rebuildable]
+        state.receiveCleanupSuggestions([lowImpact, rebuildable])
 
         state.applyCleanupLevel(.light)
         XCTAssertEqual(Set(state.selectedSafeCleanupItems.map(\.id)), [lowImpact.id])
 
         state.applyCleanupLevel(.deep)
         XCTAssertEqual(Set(state.selectedSafeCleanupItems.map(\.id)), [lowImpact.id, rebuildable.id])
-        XCTAssertTrue(state.safeCleanupItems.allSatisfy { !$0.isSelected })
+        XCTAssertEqual(state.safeCleanupItems, [lowImpact, rebuildable])
+    }
+
+    @MainActor
+    func testSuggestionRefreshHonorsUserChoicesAndNewCandidates() {
+        let state = AppState(loadPersistedState: false)
+        let log = cleanupItem(risk: .disposable, level: .light)
+        let cache = cleanupItem(risk: .regenerable, level: .recommended)
+        let newLog = cleanupItem(risk: .disposable, level: .light)
+        state.receiveCleanupSuggestions([log, cache])
+        XCTAssertEqual(state.selectedSafeCleanupItems, [log])
+
+        state.clearSafeCleanupSelection()
+        state.receiveCleanupSuggestions([log, cache, newLog])
+        XCTAssertTrue(state.selectedSafeCleanupItems.isEmpty)
+
+        state.setSafeCleanupItems([cache], selected: true)
+        state.receiveCleanupSuggestions([newLog, cache])
+        XCTAssertEqual(state.selectedSafeCleanupItems, [cache])
+        state.receiveCleanupSuggestions([newLog])
+        XCTAssertTrue(state.selectedSafeCleanupItems.isEmpty)
+    }
+
+    @MainActor
+    func testMovingReviewedFolderPreservesUnmovedAndUnrelatedSelections() {
+        let state = AppState(loadPersistedState: false)
+        let folder = cleanupItem(risk: .regenerable, level: .deep)
+        let child = cleanupItem(url: folder.url.appendingPathComponent("index"), risk: .disposable, level: .light)
+        let otherLog = cleanupItem(risk: .disposable, level: .light)
+        let failedApp = cleanupItem(risk: .reacquirable, level: nil)
+        state.receiveCleanupSuggestions([child, otherLog])
+        state.setApplicationItem(failedApp, selected: true)
+        state.setApplicationItem(folder, selected: true)
+
+        let review = AppState.compactCleanupItems(state.allSelectedItems)
+        XCTAssertEqual(Set(review), [folder, failedApp, otherLog])
+        state.removeMovedItems([folder.url])
+        XCTAssertEqual(Set(state.allSelectedItems), [failedApp, otherLog])
+        XCTAssertEqual(state.safeCleanupItems, [otherLog])
+        XCTAssertEqual(state.applicationSelection.values.map(\.id), [failedApp.id])
+        state.clearStagedSelection()
+        XCTAssertFalse(state.hasStagedItems)
+    }
+
+    func testChangedAndMissingFilesAreReportedAsUnmoved() throws {
+        let directory = try FileManager.default.url(
+            for: .cachesDirectory, in: .userDomainMask, appropriateFor: nil, create: false)
+        let url = directory.appendingPathComponent("CandorTest-\(UUID().uuidString)")
+        try Data("fixture".utf8).write(to: url)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let changed = cleanupItem(url: url, risk: .disposable, level: .light, modifiedAt: .distantPast)
+        let missing = cleanupItem(url: url.appendingPathExtension("missing"), risk: .disposable, level: .light)
+        let report = DeletionService.moveToTrash([changed, missing])
+        XCTAssertEqual(report.movedCount, 0)
+        XCTAssertEqual(report.movedBytes, 0)
+        XCTAssertEqual(report.failures.map(\.url), [url, missing.url])
+        XCTAssertTrue(FileManager.default.fileExists(atPath: url.path))
     }
 
     @MainActor
@@ -341,7 +397,8 @@ final class DiskLedgerTests: XCTestCase {
     private func cleanupItem(
         url: URL,
         risk: CleanupRiskLevel,
-        level: CleanupLevel?
+        level: CleanupLevel?,
+        modifiedAt: Date? = nil
     ) -> CleanupItem {
         return CleanupItem(
             id: url,
@@ -349,12 +406,11 @@ final class DiskLedgerTests: XCTestCase {
             displayName: "测试",
             category: .cache,
             size: 1,
-            modifiedAt: nil,
+            modifiedAt: modifiedAt,
             risk: risk,
             recommendedLevel: level,
             explanation: "测试",
-            impact: "测试",
-            isSelected: false
+            impact: "测试"
         )
     }
 }

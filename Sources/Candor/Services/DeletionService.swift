@@ -61,17 +61,25 @@ enum DeletionService {
     }
 
     static func moveToTrash(_ items: [CleanupItem]) -> DeletionReport {
-        var movedCount = 0
+        var movedURLs: [URL] = []
         var movedBytes: Int64 = 0
         var failures: [DeletionFailure] = []
 
         for item in items {
             do {
                 try validate(item.url)
-                guard FileManager.default.fileExists(atPath: item.url.path) else { continue }
+                if let reviewedDate = item.modifiedAt {
+                    // Read fresh metadata. URLs returned by a directory scan can cache these values.
+                    let url = URL(fileURLWithPath: item.url.path)
+                    let current = try url.resourceValues(forKeys: [.contentModificationDateKey])
+                    guard current.contentModificationDate == reviewedDate else {
+                        failures.append(DeletionFailure(url: item.url, message: "项目已发生变化，请重新检查后再选择。"))
+                        continue
+                    }
+                }
                 var resultingURL: NSURL?
                 try FileManager.default.trashItem(at: item.url, resultingItemURL: &resultingURL)
-                movedCount += 1
+                movedURLs.append(item.url)
                 movedBytes += item.size
             } catch {
                 failures.append(
@@ -82,7 +90,7 @@ enum DeletionService {
             }
         }
 
-        return DeletionReport(movedCount: movedCount, movedBytes: movedBytes, failures: failures)
+        return DeletionReport(movedURLs: movedURLs, movedBytes: movedBytes, failures: failures)
     }
 
     static func validate(

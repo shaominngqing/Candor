@@ -5,13 +5,6 @@ final class AppState: ObservableObject {
     private struct SafeCleanupSelectionState {
         var urls: Set<URL> = []
         var items: [CleanupItem] = []
-        var bytes: Int64 = 0
-    }
-
-    enum CleanupContext: Equatable {
-        case application
-        case safeCleanup
-        case largeItems
     }
 
     struct Feedback: Identifiable {
@@ -27,10 +20,11 @@ final class AppState: ObservableObject {
     @Published private(set) var accessSetupMessage = "开启后只读取文件名、路径、大小和日期，所有分析都在本机完成。"
     @Published private(set) var applications: [InstalledApplication] = []
     @Published var selectedApplicationID: URL?
-    @Published var relatedItems: [CleanupItem] = []
-    @Published var safeCleanupItems: [CleanupItem] = []
+    @Published private(set) var relatedItems: [CleanupItem] = []
+    @Published private(set) var applicationSelection: [URL: CleanupItem] = [:]
+    @Published private(set) var safeCleanupItems: [CleanupItem] = []
     @Published private var safeCleanupSelection = SafeCleanupSelectionState()
-    @Published private(set) var cleanupLevel: CleanupLevel? = .recommended
+    private var hasInitializedSuggestions = false
     @Published private(set) var excludedCleanupPaths: Set<String> = Set(
         UserDefaults.standard.stringArray(forKey: "CandorExcludedCleanupPaths") ?? []
     )
@@ -212,8 +206,7 @@ final class AppState: ObservableObject {
     }
     var reviewCandidateBytes: Int64 {
         safeCleanupItems.filter {
-            !isCleanupItemExcluded($0)
-                && ($0.recommendedLevel == nil || $0.recommendedLevel! > .recommended)
+            !isCleanupItemExcluded($0) && !$0.isIncluded(in: .recommended)
         }
         .reduce(0) { $0 + $1.size }
     }
@@ -271,21 +264,17 @@ final class AppState: ObservableObject {
         selectedLargeItems.reduce(0) { $0 + $1.size }
     }
 
-    var stagedCleanupItems: [CleanupItem] {
-        var candidates = selectedSafeCleanupItems + relatedItems.filter(\.isSelected)
-        candidates += selectedLargeItems.compactMap(\.cleanupItem)
-        return Self.compactCleanupItems(candidates)
+    var allSelectedItems: [CleanupItem] {
+        let candidates = selectedSafeCleanupItems + applicationSelection.values
+        return candidates + selectedLargeItems.compactMap(\.cleanupItem)
     }
 
-    var stagedSelectionCount: Int {
-        var urls = safeCleanupSelection.urls
-        urls.formUnion(
-            relatedItems.lazy
-                .filter(\.isSelected)
-                .map { $0.url.standardizedFileURL }
-        )
-        urls.formUnion(selectedLargeItemURLs.map(\.standardizedFileURL))
-        return urls.count
+    var hasStagedItems: Bool {
+        !safeCleanupSelection.urls.isEmpty || !applicationSelection.isEmpty || !selectedLargeItemURLs.isEmpty
+    }
+
+    func setApplicationItem(_ item: CleanupItem, selected: Bool) {
+        applicationSelection[item.url.standardizedFileURL] = selected ? item : nil
     }
 
     static func compactCleanupItems(_ candidates: [CleanupItem]) -> [CleanupItem] {
@@ -344,7 +333,6 @@ final class AppState: ObservableObject {
         isLedgerComplete = false
         isDeepScanning = forceDeep
         isScanningSafeCleanup = false
-        hasScannedSafeCleanup = false
         scanPhase = "正在读取磁盘总量…"
         completedLedgerSources = 0
         totalLedgerSources = 0
@@ -568,9 +556,7 @@ final class AppState: ObservableObject {
             guard let self else { return }
             let candidates = await worker.value
             guard !Task.isCancelled, self.cleanupScanID == scanID else { return }
-            self.safeCleanupItems = candidates
-            self.applyCleanupLevel(.recommended)
-            self.hasScannedSafeCleanup = true
+            self.receiveCleanupSuggestions(candidates)
             self.isScanningSafeCleanup = false
             self.cleanupWorkerTask = nil
             self.cleanupScanID = nil
@@ -586,31 +572,31 @@ final class AppState: ObservableObject {
         return hints
     }
 
+    func receiveCleanupSuggestions(_ candidates: [CleanupItem]) {
+        let previousSelection = Set(selectedSafeCleanupItems)
+        safeCleanupItems = candidates
+        hasScannedSafeCleanup = true
+        if hasInitializedSuggestions {
+            updateSafeCleanupSelection(candidates.filter { previousSelection.contains($0) })
+        } else {
+            applyCleanupLevel(.light)
+        }
+    }
+
     func applyCleanupLevel(_ level: CleanupLevel) {
-        cleanupLevel = level
         updateSafeCleanupSelection(
             safeCleanupItems.filter { self.shouldSelect($0, at: level) }
         )
     }
 
     func clearSafeCleanupSelection() {
-        cleanupLevel = nil
         updateSafeCleanupSelection([])
     }
 
-    func setSafeCleanupItem(_ item: CleanupItem, selected: Bool) {
-        guard safeCleanupItems.contains(where: { $0.id == item.id }),
-            !isCleanupItemExcluded(item)
-        else { return }
-        let url = item.url.standardizedFileURL
-        var urls = safeCleanupSelection.urls
-        if selected {
-            urls.insert(url)
-        } else {
-            urls.remove(url)
-        }
-        updateSafeCleanupSelection(urls: urls)
-        cleanupLevel = nil
+    func setSafeCleanupItems(_ items: [CleanupItem], selected: Bool) {
+        let paths = items.map { $0.url.standardizedFileURL }
+        let current = safeCleanupSelection.urls
+        updateSafeCleanupSelection(urls: selected ? current.union(paths) : current.subtracting(paths))
     }
 
     func isSafeCleanupItemSelected(_ item: CleanupItem) -> Bool {
@@ -629,7 +615,6 @@ final class AppState: ObservableObject {
             excludedCleanupPaths.insert(path)
         }
         persistCleanupExclusions()
-        cleanupLevel = nil
         var urls = safeCleanupSelection.urls
         urls.remove(item.url.standardizedFileURL)
         updateSafeCleanupSelection(urls: urls)
@@ -639,7 +624,6 @@ final class AppState: ObservableObject {
     func resetCleanupExclusions() {
         excludedCleanupPaths.removeAll()
         persistCleanupExclusions()
-        applyCleanupLevel(cleanupLevel ?? .recommended)
         rebuildStorageCategoriesFromCurrentLedger()
     }
 
@@ -652,16 +636,16 @@ final class AppState: ObservableObject {
     }
 
     private func updateSafeCleanupSelection(_ items: [CleanupItem]) {
+        hasInitializedSuggestions = true
         safeCleanupSelection = SafeCleanupSelectionState(
             urls: Set(items.map { $0.url.standardizedFileURL }),
-            items: items,
-            bytes: items.reduce(0) { $0 + $1.size }
+            items: items
         )
     }
 
     private func updateSafeCleanupSelection(urls: Set<URL>) {
         updateSafeCleanupSelection(
-            safeCleanupItems.filter { urls.contains($0.url.standardizedFileURL) }
+            safeCleanupItems.filter { urls.contains($0.url.standardizedFileURL) && !isCleanupItemExcluded($0) }
         )
     }
 
@@ -888,32 +872,13 @@ final class AppState: ObservableObject {
     }
 
     func clearStagedSelection() {
-        updateSafeCleanupSelection([])
-        relatedItems = relatedItems.map { item in
-            var updated = item
-            updated.isSelected = false
-            return updated
-        }
-        cleanupLevel = nil
+        clearSafeCleanupSelection()
+        applicationSelection.removeAll()
         selectedLargeItemURLs = []
         selectedLargeItemIndex = [:]
     }
 
-    func cleanStagedItems() {
-        clean(items: stagedCleanupItems, context: nil)
-    }
-
-    func cleanSelected(_ context: CleanupContext) {
-        let selected: [CleanupItem]
-        switch context {
-        case .application: selected = relatedItems.filter(\.isSelected)
-        case .safeCleanup: selected = selectedSafeCleanupItems
-        case .largeItems: selected = selectedLargeItems.compactMap(\.cleanupItem)
-        }
-        clean(items: selected, context: context)
-    }
-
-    private func clean(items: [CleanupItem], context: CleanupContext?) {
+    func moveReviewedItems(_ items: [CleanupItem]) {
         guard !isCleaning else { return }
         guard !items.isEmpty else {
             feedback = Feedback(title: "还没有选择项目", message: "勾选确认要移到废纸篓的项目后再继续。")
@@ -928,33 +893,11 @@ final class AppState: ObservableObject {
             isCleaning = false
             storage = FileScanner.storageSnapshot()
 
-            let failedURLs = Set(report.failures.map { $0.url.standardizedFileURL })
-            updateSafeCleanupSelection(urls: failedURLs)
-            relatedItems = relatedItems.map { item in
-                var updated = item
-                updated.isSelected = failedURLs.contains(item.url.standardizedFileURL)
-                return updated
-            }
-            selectedLargeItemURLs = Set(selectedLargeItemURLs.filter { failedURLs.contains($0.standardizedFileURL) })
-            selectedLargeItemIndex = selectedLargeItemIndex.filter { failedURLs.contains($0.key.standardizedFileURL) }
-
-            if context == .application {
-                let selectedURLs = Set(items.map(\.url))
-                relatedItems.removeAll {
-                    selectedURLs.contains($0.url) && !FileManager.default.fileExists(atPath: $0.url.path)
-                }
-                applications.removeAll {
-                    selectedURLs.contains($0.url) && !FileManager.default.fileExists(atPath: $0.url.path)
-                }
-                if selectedApplication == nil {
-                    selectedApplicationID = nil
-                    relatedItems = []
-                }
-            }
+            removeMovedItems(report.movedURLs)
 
             if report.failures.isEmpty {
                 feedback = Feedback(
-                    title: "已安全移到废纸篓",
+                    title: "已移到废纸篓",
                     message:
                         "共移动 \(report.movedCount) 项，约 \(ByteFormatting.string(report.movedBytes))。这部分空间会在清空废纸篓后真正释放，之前仍可恢复。"
                 )
@@ -963,18 +906,41 @@ final class AppState: ObservableObject {
                     "• \($0.url.lastPathComponent)：\($0.message)"
                 }.joined(separator: "\n")
                 feedback = Feedback(
-                    title: "部分项目未能移动",
-                    message: "已移动 \(report.movedCount) 项，失败项目仍保留选择。\n\(failures)"
+                    title: report.movedCount == 0 ? "未能移动所选项目" : "部分项目未能移动",
+                    message: "已移动 \(report.movedCount) 项，共 \(report.failures.count) 项未移动。\n\(failures)"
                 )
             }
 
-            largeItemChildrenCache.removeAll()
-            largeItemPath = []
-            let movedURLs = items.map(\.url).filter {
-                !failedURLs.contains($0.standardizedFileURL)
+            if !report.movedURLs.isEmpty {
+                largeItemChildrenCache.removeAll()
+                invalidateLedgerSources(containing: report.movedURLs)
+                refreshAll()
             }
-            invalidateLedgerSources(containing: movedURLs)
-            refreshAll()
+        }
+    }
+
+    func removeMovedItems(_ urls: [URL]) {
+        guard !urls.isEmpty else { return }
+        let movedPaths = Set(urls.map { $0.standardizedFileURL.path })
+        func wasMoved(_ url: URL) -> Bool {
+            var path = url.standardizedFileURL.path
+            while !path.isEmpty && path != "/" {
+                if movedPaths.contains(path) { return true }
+                path = (path as NSString).deletingLastPathComponent
+            }
+            return false
+        }
+
+        safeCleanupItems.removeAll { wasMoved($0.url) }
+        updateSafeCleanupSelection(urls: safeCleanupSelection.urls)
+        relatedItems.removeAll { wasMoved($0.url) }
+        applicationSelection = applicationSelection.filter { !wasMoved($0.key) }
+        selectedLargeItemIndex = selectedLargeItemIndex.filter { !wasMoved($0.key) }
+        selectedLargeItemURLs = Set(selectedLargeItemIndex.keys)
+        applications.removeAll { wasMoved($0.url) }
+        if let selectedApplicationID, wasMoved(selectedApplicationID) {
+            self.selectedApplicationID = nil
+            relatedItems = []
         }
     }
 

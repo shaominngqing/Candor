@@ -3,7 +3,6 @@ import SwiftUI
 
 struct LargeItemsView: View {
     @EnvironmentObject private var state: AppState
-    @State private var showingConfirmation = false
     @State private var selectedRisk: CleanupRiskLevel?
     @State private var onlyCleanable = false
 
@@ -99,7 +98,7 @@ struct LargeItemsView: View {
                         }
                     } else {
                         Label(
-                            "已选 \(state.selectedLargeItems.count) 项 · 清空废纸篓后可释放 \(ByteFormatting.string(state.selectedLargeItemBytes))",
+                            "已选 \(state.selectedLargeItems.count) 项 · 估算占用 \(ByteFormatting.string(state.selectedLargeItemBytes))",
                             systemImage: "checkmark.circle"
                         )
                     }
@@ -107,28 +106,17 @@ struct LargeItemsView: View {
                 .font(.callout)
                 .foregroundStyle(.secondary)
                 Spacer()
-                Button {
-                    showingConfirmation = true
-                } label: {
-                    if isRootAnalysisPending && state.selectedLargeItems.isEmpty {
-                        Text("分析完成后可处理")
-                    } else {
-                        Label("移到废纸篓（\(ByteFormatting.string(state.selectedLargeItemBytes))）", systemImage: "trash")
+                CleanupReviewButton(
+                    title: "复核所选大项目",
+                    items: {
+                        state.selectedLargeItems.compactMap(\.cleanupItem)
                     }
-                }
+                )
                 .buttonStyle(.borderedProminent)
                 .disabled(isRootAnalysisPending || state.selectedLargeItems.isEmpty || state.isCleaning)
             }
         }
         .padding(28)
-        .alert("确认移动所选大项目？", isPresented: $showingConfirmation) {
-            Button("取消", role: .cancel) {}
-            Button("移动 \(state.selectedLargeItems.count) 项", role: .destructive) {
-                state.cleanSelected(.largeItems)
-            }
-        } message: {
-            Text("这些项目可能包含个人文件、项目或应用数据。请确认路径和说明；移动到废纸篓后仍可恢复。")
-        }
     }
 
     private var browserToolbar: some View {

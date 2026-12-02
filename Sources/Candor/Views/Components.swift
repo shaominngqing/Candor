@@ -74,34 +74,6 @@ struct CleanupRiskBadge: View {
     }
 }
 
-struct CleanupItemsPanel: View {
-    @Binding var items: [CleanupItem]
-    let emptyTitle: String
-    let emptyMessage: String
-
-    var body: some View {
-        if items.isEmpty {
-            EmptyStateView(title: emptyTitle, message: emptyMessage, systemImage: "checkmark.circle")
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-        } else {
-            ScrollView {
-                LazyVStack(spacing: 0) {
-                    ForEach($items) { $item in
-                        CleanupItemRow(item: $item)
-                        Divider().padding(.leading, 48)
-                    }
-                }
-                .padding(.horizontal, 4)
-            }
-            .background(.background, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-            .overlay {
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .strokeBorder(.separator.opacity(0.35))
-            }
-        }
-    }
-}
-
 struct EmptyStateView: View {
     let title: String
     let message: String
@@ -141,27 +113,14 @@ struct AnalysisPendingView: View {
 }
 
 struct CleanupItemRow: View {
-    @Binding var item: CleanupItem
+    let item: CleanupItem
+    @Binding var selection: Bool
     var isExcluded = false
-    var onSelectionChange: ((Bool) -> Void)?
     var onToggleExclusion: (() -> Void)?
-
-    private var selection: Binding<Bool> {
-        Binding(
-            get: { item.isSelected },
-            set: { value in
-                if let onSelectionChange {
-                    onSelectionChange(value)
-                } else {
-                    item.isSelected = value
-                }
-            }
-        )
-    }
 
     var body: some View {
         HStack(spacing: 12) {
-            Toggle("", isOn: selection)
+            Toggle("选择\(item.displayName)", isOn: $selection)
                 .labelsHidden()
                 .disabled(isExcluded)
 
@@ -272,9 +231,7 @@ final class QuickLookPreviewer: NSObject, QLPreviewPanelDataSource {
 }
 
 struct SelectionSummary: View {
-    let items: [CleanupItem]
-
-    private var selected: [CleanupItem] { items.filter(\.isSelected) }
+    let selected: [CleanupItem]
 
     var body: some View {
         HStack(spacing: 8) {
